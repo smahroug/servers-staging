@@ -24,6 +24,18 @@ fi
 
 echo "✅ Ansible is installed"
 
+# Check required Ansible collections
+required_collections=("community.docker" "community.general" "community.crypto")
+for collection in "${required_collections[@]}"; do
+    if ansible-galaxy collection list 2>/dev/null | grep -qE "^${collection}[[:space:]]"; then
+        echo "✅ Collection $collection is installed"
+    else
+        echo "❌ Collection $collection is missing"
+        echo "   Run: ansible-galaxy collection install -r requirements.yml"
+        exit 1
+    fi
+done
+
 # Validate playbook syntax
 echo "🔍 Validating playbook syntax..."
 if ansible-playbook --syntax-check playbook.yml; then
@@ -42,7 +54,7 @@ fi
 echo "✅ Inventory file found"
 
 # Check role structure
-required_dirs=("roles/docker/tasks" "roles/docker/handlers" "roles/docker/templates" "roles/docker/defaults" "roles/docker/vars")
+required_dirs=("roles/docker/tasks" "roles/docker/handlers" "roles/docker/templates" "roles/docker/defaults" "roles/docker/vars" "roles/keycloak/tasks" "roles/keycloak/handlers" "roles/keycloak/defaults")
 for dir in "${required_dirs[@]}"; do
     if [ -d "$dir" ]; then
         echo "✅ Directory $dir exists"
@@ -53,7 +65,7 @@ for dir in "${required_dirs[@]}"; do
 done
 
 # Check required files
-required_files=("roles/docker/tasks/main.yml" "roles/docker/handlers/main.yml" "roles/docker/templates/daemon.json.j2")
+required_files=("roles/docker/tasks/main.yml" "roles/docker/handlers/main.yml" "roles/docker/templates/daemon.json.j2" "roles/keycloak/tasks/main.yml" "roles/keycloak/handlers/main.yml" "requirements.yml")
 for file in "${required_files[@]}"; do
     if [ -f "$file" ]; then
         echo "✅ File $file exists"

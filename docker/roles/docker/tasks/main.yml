@@ -18,6 +18,7 @@
       - gnupg
       - lsb-release
       - python3
+      - python3-docker   # Docker SDK for Python, required by community.docker
       - acl
     state: present
 

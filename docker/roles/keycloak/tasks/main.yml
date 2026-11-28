@@ -1,0 +1,132 @@
+---
+# Keycloak container deployment tasks
+
+- name: Install certificate dependencies
+  apt:
+    name:
+      - openssl
+      - python3-cryptography
+    state: present
+  retries: 5
+  delay: 15
+  register: keycloak_crypto_deps
+  until: keycloak_crypto_deps is succeeded
+
+- name: Create Keycloak certificate directory
+  file:
+    path: "{{ keycloak_certs_dir }}"
+    state: directory
+    owner: "{{ keycloak_uid }}"
+    group: "{{ keycloak_gid }}"
+    mode: '0755'
+
+- name: Generate Keycloak TLS private key
+  community.crypto.openssl_privatekey:
+    path: "{{ keycloak_certs_dir }}/{{ keycloak_tls_key_file }}"
+    type: RSA
+    size: "{{ keycloak_tls_key_size }}"
+    force: "{{ keycloak_tls_force_regenerate | bool }}"
+    owner: "{{ keycloak_uid }}"
+    group: "{{ keycloak_gid }}"
+    mode: '0600'
+
+- name: Generate Keycloak TLS certificate signing request
+  community.crypto.openssl_csr:
+    path: "{{ keycloak_certs_dir }}/{{ keycloak_tls_csr_file }}"
+    privatekey_path: "{{ keycloak_certs_dir }}/{{ keycloak_tls_key_file }}"
+    common_name: "{{ keycloak_tls_common_name }}"
+    organization_name: "{{ keycloak_tls_organization }}"
+    country_name: "{{ keycloak_tls_country }}"
+    subject_alt_name: "{{ keycloak_tls_alt_names + keycloak_tls_extra_alt_names }}"
+    force: "{{ keycloak_tls_force_regenerate | bool }}"
+    mode: '0644'
+
+- name: Generate self-signed TLS certificate ({{ keycloak_tls_validity_days }} days)
+  community.crypto.x509_certificate:
+    path: "{{ keycloak_certs_dir }}/{{ keycloak_tls_cert_file }}"
+    csr_path: "{{ keycloak_certs_dir }}/{{ keycloak_tls_csr_file }}"
+    privatekey_path: "{{ keycloak_certs_dir }}/{{ keycloak_tls_key_file }}"
+    provider: selfsigned
+    selfsigned_not_before: "+0s"
+    selfsigned_not_after: "+{{ keycloak_tls_validity_days }}d"
+    force: "{{ keycloak_tls_force_regenerate | bool }}"
+    owner: "{{ keycloak_uid }}"
+    group: "{{ keycloak_gid }}"
+    mode: '0644'
+  notify: restart keycloak
+
+- name: Create Keycloak data directory
+  file:
+    path: "{{ keycloak_data_dir }}"
+    state: directory
+    owner: "{{ keycloak_uid }}"
+    group: "{{ keycloak_gid }}"
+    mode: '0755'
+
+- name: Build Keycloak container environment
+  set_fact:
+    keycloak_container_env: >-
+      {{ dict(_keycloak_env_pairs | map(attribute='key')
+              | zip(_keycloak_env_pairs | map(attribute='value') | map('string'))) }}
+  vars:
+    _keycloak_env_pairs: >-
+      {{ (keycloak_env | combine(keycloak_env_extra))
+         | dict2items
+         | rejectattr('value', 'equalto', '')
+         | list }}
+
+- name: Run Keycloak container
+  community.docker.docker_container:
+    name: "{{ keycloak_container_name }}"
+    image: "{{ keycloak_image }}"
+    state: started
+    restart_policy: "{{ keycloak_restart_policy }}"
+    # The image has no default CMD, "start" runs in production mode
+    command: ["start"]
+    ports: "{{ keycloak_published_ports }}"
+    env: "{{ keycloak_container_env }}"
+    volumes:
+      - "{{ keycloak_data_dir }}:/opt/keycloak/data"
+      - "{{ keycloak_certs_dir }}:/opt/keycloak/certs:ro"
+    log_options:
+      max-size: "{{ docker_log_max_size | default('10m') }}"
+      max-file: "{{ docker_log_max_file | default('3') }}"
+    log_driver: "{{ docker_log_driver | default('json-file') }}"
+
+- name: Wait for Keycloak to answer over HTTPS
+  uri:
+    url: "https://{{ keycloak_healthcheck_host }}:{{ keycloak_https_port }}/realms/master"
+    validate_certs: false
+    status_code: 200
+  register: keycloak_ready
+  failed_when: false
+  retries: 100
+  delay: 3
+  until: keycloak_ready.status | default(0) == 200
+
+- name: Fail when Keycloak never became ready
+  assert:
+    that: keycloak_ready.status | default(0) == 200
+    fail_msg: >-
+      Keycloak did not answer on https://{{ keycloak_healthcheck_host }}:{{ keycloak_https_port }}
+      — check: docker logs {{ keycloak_container_name }}
+    quiet: true
+
+- name: Read TLS certificate details
+  community.crypto.x509_certificate_info:
+    path: "{{ keycloak_certs_dir }}/{{ keycloak_tls_cert_file }}"
+  register: keycloak_cert_info
+
+- name: Check Keycloak container status
+  command: docker ps --filter "name={{ keycloak_container_name }}" --format "{{ '{{' }}.Status{{ '}}' }}"
+  register: keycloak_status
+  changed_when: false
+
+- name: Display Keycloak status
+  debug:
+    msg: >-
+      Keycloak running: {{ keycloak_status.stdout }} —
+      console at {{ keycloak_hostname }}/admin —
+      TLS certificate valid until {{ keycloak_cert_info.not_after }}
+      (CN={{ keycloak_tls_common_name }},
+      SANs={{ keycloak_cert_info.subject_alt_name | join(', ') }})

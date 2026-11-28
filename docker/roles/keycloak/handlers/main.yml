@@ -1,0 +1,6 @@
+---
+- name: restart keycloak
+  community.docker.docker_container:
+    name: "{{ keycloak_container_name }}"
+    state: started
+    restart: true

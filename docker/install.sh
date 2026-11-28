@@ -6,11 +6,15 @@ echo "  Docker Ansible Deployment"
 echo "========================================="
 echo ""
 
-echo "🔍 Step 1/3: Validating project structure..."
-sh validate.sh
+echo "📦 Step 1/3: Installing required Ansible collections..."
+ansible-galaxy collection install -r requirements.yml
 
 echo ""
-echo "🚀 Step 2/3: Running Ansible playbook..."
+echo "🔍 Step 2/3: Validating project structure..."
+bash validate.sh
+
+echo ""
+echo "🚀 Step 3/3: Running Ansible playbook..."
 echo "   Inventory : inventory/hosts.yml"
 echo "   Playbook  : playbook.yml"
 echo "-----------------------------------------"

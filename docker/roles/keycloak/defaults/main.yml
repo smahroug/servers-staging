@@ -1,0 +1,77 @@
+---
+# Keycloak container settings
+keycloak_image: "quay.io/keycloak/keycloak:26.8.2"
+keycloak_container_name: "keycloak"
+
+# Ports the Keycloak image listens on (fixed by the image)
+keycloak_container_https_port: 8443
+keycloak_container_http_port: 8080
+
+# Ports published on the host
+keycloak_bind_address: "0.0.0.0"
+keycloak_https_port: 8443
+keycloak_http_enabled: false
+keycloak_http_port: 8080
+
+# Public URL used by Keycloak to build issuer/redirect URLs.
+# Set to "" to let Keycloak derive it from the incoming request.
+keycloak_hostname: "https://{{ ansible_host | default(ansible_default_ipv4.address | default(inventory_hostname)) }}:{{ keycloak_https_port }}"
+
+# Bootstrap admin user (only applied while the master realm is empty)
+keycloak_admin_user: "admin"
+keycloak_admin_password: "admin"
+
+# Host directory for the embedded H2 database (persists realms/users/clients)
+keycloak_data_dir: "/opt/keycloak/data"
+
+# Self-signed TLS material, generated on the target
+keycloak_certs_dir: "/opt/keycloak/certs"
+keycloak_tls_cert_file: "tls.crt"
+keycloak_tls_key_file: "tls.key"
+keycloak_tls_csr_file: "tls.csr"
+keycloak_tls_validity_days: 1825   # 5 years
+keycloak_tls_key_size: 4096
+keycloak_tls_common_name: "{{ ansible_host | default(ansible_default_ipv4.address | default(inventory_hostname)) }}"
+keycloak_tls_organization: "Staging"
+keycloak_tls_country: "FR"
+# SANs cover localhost, the inventory hostname and every IPv4 address of the host
+keycloak_tls_alt_names: >-
+  {{ (['DNS:localhost', 'DNS:' ~ inventory_hostname]
+      + (ansible_all_ipv4_addresses | default([]) | map('regex_replace', '^', 'IP:') | list)
+      + ['IP:127.0.0.1']) | unique }}
+keycloak_tls_extra_alt_names: []
+# Set to true to force a brand new key + certificate (e.g. renewal)
+keycloak_tls_force_regenerate: false
+
+# The image runs as uid/gid 1000 ("keycloak"); bind-mounted files must be readable by it
+keycloak_uid: 1000
+keycloak_gid: 1000
+
+# Restart policy
+keycloak_restart_policy: "unless-stopped"
+
+keycloak_log_level: "INFO"
+
+# Extra environment variables merged into the container (e.g. external database)
+keycloak_env_extra: {}
+
+keycloak_env:
+  KC_BOOTSTRAP_ADMIN_USERNAME: "{{ keycloak_admin_user }}"
+  KC_BOOTSTRAP_ADMIN_PASSWORD: "{{ keycloak_admin_password }}"
+  KC_HOSTNAME: "{{ keycloak_hostname }}"
+  KC_HTTPS_CERTIFICATE_FILE: "/opt/keycloak/certs/{{ keycloak_tls_cert_file }}"
+  KC_HTTPS_CERTIFICATE_KEY_FILE: "/opt/keycloak/certs/{{ keycloak_tls_key_file }}"
+  KC_HTTPS_PORT: "{{ keycloak_container_https_port }}"
+  KC_HTTP_ENABLED: "{{ 'true' if keycloak_http_enabled | bool else 'false' }}"
+  KC_HTTP_PORT: "{{ keycloak_container_http_port }}"
+  KC_HEALTH_ENABLED: "true"
+  KC_LOG_LEVEL: "{{ keycloak_log_level }}"
+
+# Published port mappings (HTTPS always, HTTP only when enabled)
+keycloak_published_ports: >-
+  {{ ['%s:%s:%s' | format(keycloak_bind_address, keycloak_https_port, keycloak_container_https_port)]
+     + (['%s:%s:%s' | format(keycloak_bind_address, keycloak_http_port, keycloak_container_http_port)]
+        if keycloak_http_enabled | bool else []) }}
+
+# Address used by the playbook to probe readiness over HTTPS
+keycloak_healthcheck_host: "{{ '127.0.0.1' if keycloak_bind_address in ['0.0.0.0', '::'] else keycloak_bind_address }}"

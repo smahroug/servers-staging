@@ -8,6 +8,7 @@
     - docker
     - postgres
     - papercut_smtp
+    - keycloak
 
   tags:
     - docker

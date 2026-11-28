@@ -6,6 +6,8 @@ This directory contains Ansible scripts to install Docker on target hosts.
 
 Installs Docker Engine (Community) from the official Docker APT repository, along with the Docker CLI, containerd, Buildx and Compose plugins. The playbook configures the daemon (`/etc/docker/daemon.json`) and adds the specified users to the `docker` group so they can run Docker without sudo.
 
+It also deploys **PostgreSQL**, **Papercut SMTP** and **Keycloak** (HTTPS with a self-signed certificate) as containers.
+
 ## Features
 
 - Installs Docker Engine from the **official Docker repository** (not the older Ubuntu `docker.io` package)
@@ -13,6 +15,8 @@ Installs Docker Engine (Community) from the official Docker APT repository, alon
 - Configures the Docker daemon via a templated `daemon.json` (log rotation, extensible with extra options)
 - Adds configured users to the `docker` group
 - Enables and starts the `docker` service
+- Deploys PostgreSQL, Papercut SMTP and Keycloak as containers
+- Generates a 5-year self-signed TLS certificate for Keycloak
 - **Idempotent**: GPG key and repository are only added when missing
 
 ## Directory Structure
@@ -20,20 +24,34 @@ Installs Docker Engine (Community) from the official Docker APT repository, alon
 ```
 docker/
 ├── playbook.yml                  # Main playbook
+├── requirements.yml              # Required Ansible collections
 ├── inventory/
 │   └── hosts.yml                 # Inventory file
 ├── roles/
-│   └── docker/
-│       ├── tasks/
-│       │   └── main.yml          # Main installation tasks
-│       ├── handlers/
-│       │   └── main.yml          # Service handlers
-│       ├── templates/
-│       │   └── daemon.json.j2    # Docker daemon configuration template
-│       ├── vars/
-│       │   └── main.yml          # Environment-specific variables
-│       └── defaults/
-│           └── main.yml          # Default variables
+│   ├── docker/
+│   │   ├── tasks/
+│   │   │   └── main.yml          # Main installation tasks
+│   │   ├── handlers/
+│   │   │   └── main.yml          # Service handlers
+│   │   ├── templates/
+│   │   │   ├── daemon.json.j2    # Docker daemon configuration template
+│   │   │   └── docker-api.conf.j2 # systemd drop-in for TCP API listeners
+│   │   ├── vars/
+│   │   │   └── main.yml          # Environment-specific variables
+│   │   └── defaults/
+│   │       └── main.yml          # Default variables
+│   ├── postgres/
+│   │   ├── tasks/main.yml        # PostgreSQL container
+│   │   ├── handlers/main.yml
+│   │   └── defaults/main.yml
+│   ├── papercut_smtp/
+│   │   ├── tasks/main.yml        # Papercut SMTP container
+│   │   ├── handlers/main.yml
+│   │   └── defaults/main.yml
+│   └── keycloak/
+│       ├── tasks/main.yml        # Keycloak container + TLS certificate
+│       ├── handlers/main.yml
+│       └── defaults/main.yml
 ├── vars-examples/
 │   ├── development.yml           # Development environment example
 │   └── production.yml            # Production environment example
@@ -47,7 +65,10 @@ docker/
 
 ## Prerequisites
 
-- Ansible 2.9+ installed on the control machine
+- Ansible Core 2.15+ installed on the control machine (tested with 2.18)
+- Ansible collections `community.docker`, `community.general` and `community.crypto`
+  (`./install.sh` installs them automatically; otherwise run
+  `ansible-galaxy collection install -r requirements.yml`)
 - Target hosts running Ubuntu/Debian (tested on Ubuntu 20.04+)
 - SSH access to target hosts with sudo privileges
 - Python 3 installed on target hosts
@@ -317,9 +338,106 @@ curl http://192.168.56.10:8080/api/messages
 
 > **Note:** Papercut is for development only. Emails are stored in the container's memory/disk and never relayed anywhere — do not use it as a production mail server.
 
+## Keycloak
+
+The playbook deploys [Keycloak](https://www.keycloak.org/) (role `keycloak`) over **HTTPS only**,
+using a self-signed certificate generated on the target. The console is published on all host
+interfaces at `https://192.168.56.10:8443`.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `keycloak_image` | "quay.io/keycloak/keycloak:26.8.2" | Container image |
+| `keycloak_container_name` | "keycloak" | Container name |
+| `keycloak_https_port` | 8443 | Host port for HTTPS |
+| `keycloak_http_enabled` | false | Also serve plain HTTP |
+| `keycloak_http_port` | 8080 | Host port for HTTP (when enabled) |
+| `keycloak_bind_address` | "0.0.0.0" | Address to bind the published ports |
+| `keycloak_hostname` | `https://<server-ip>:8443` | Public URL for issuer/redirect URLs (`""` = derive from the request) |
+| `keycloak_admin_user` | "admin" | Bootstrap admin username |
+| `keycloak_admin_password` | "admin" | Bootstrap admin password |
+| `keycloak_data_dir` | "/opt/keycloak/data" | Host directory for the embedded H2 database |
+| `keycloak_certs_dir` | "/opt/keycloak/certs" | Host directory for the TLS material |
+| `keycloak_tls_validity_days` | 1825 | Certificate validity in days (5 years) |
+| `keycloak_tls_key_size` | 4096 | RSA key size |
+| `keycloak_tls_common_name` | server IP | Certificate `commonName` |
+| `keycloak_tls_organization` | "Staging" | Certificate `organizationName` |
+| `keycloak_tls_country` | "FR" | Certificate `countryName` |
+| `keycloak_tls_alt_names` | localhost + all host IPs | Subject Alternative Names |
+| `keycloak_tls_extra_alt_names` | [] | Extra SANs (e.g. `DNS:keycloak.lab`) |
+| `keycloak_tls_force_regenerate` | false | Regenerate key + certificate on the next run |
+| `keycloak_env_extra` | {} | Extra environment variables merged into the container |
+| `keycloak_restart_policy` | "unless-stopped" | Container restart policy |
+
+Override credentials/ports like the other roles:
+
+```bash
+ansible-playbook -i inventory/hosts.yml playbook.yml \
+  -e keycloak_admin_password=secret -e keycloak_https_port=9443
+```
+
+### Self-signed TLS certificate
+
+The role generates the TLS material on the target with `community.crypto`:
+
+- `/opt/keycloak/certs/tls.key` — RSA 4096 private key, owned by uid/gid 1000 (the container user)
+- `/opt/keycloak/certs/tls.crt` — self-signed certificate, **valid 1825 days (5 years)**
+- `/opt/keycloak/certs/tls.csr` — the signing request (no secret, kept for reference)
+
+The SANs include `localhost`, the inventory hostname and **every IPv4 address of the host**, so
+the certificate is valid whether you reach Keycloak through the host-only, NAT or loopback
+interface. Generation is idempotent: the certificate is only recreated when its properties
+(subject, SANs, key size, ...) change — not on every playbook run.
+
+To force a brand-new certificate (e.g. renewal before expiry):
+
+```bash
+ansible-playbook -i inventory/hosts.yml playbook.yml -e keycloak_tls_force_regenerate=true
+```
+
+Check the certificate on the target:
+
+```bash
+openssl x509 -in /opt/keycloak/certs/tls.crt -noout -subject -dates -ext subjectAltName
+```
+
+### Using the certificate from your machine
+
+Download it and trust it for a single request (the SAN includes the server IP, so no
+`--resolve` trick is needed):
+
+```bash
+scp user@192.168.56.10:/opt/keycloak/certs/tls.crt ./keycloak.crt
+curl --cacert ./keycloak.crt https://192.168.56.10:8443/realms/master
+```
+
+Browsers keep warning until you import `keycloak.crt` into the trust store; for a quick dev check
+use `curl -k` or "Advanced → Proceed". The admin console is at:
+
+```
+https://192.168.56.10:8443/admin
+```
+
+### Persistence and database
+
+Keycloak uses its embedded H2 `dev-file` database stored in `/opt/keycloak/data`, so realms,
+users and clients survive container restarts and reboots. That is fine for staging, not for
+production. To reuse the PostgreSQL container deployed by this playbook, point Keycloak at it
+with `keycloak_env_extra` (the database must already exist):
+
+```yaml
+keycloak_env_extra:
+  KC_DB: postgres
+  KC_DB_URL: "jdbc:postgresql://192.168.56.10:5432/keycloak"
+  KC_DB_USERNAME: postgres
+  KC_DB_PASSWORD: postgres
+```
+
+> Keycloak must be able to reach the host address from inside its container; with the default
+> bridge network the published host port is the simplest route.
+
 ## Network Ports
 
-The PostgreSQL container publishes port **5432** on all host interfaces (`0.0.0.0:5432 -> 5432`). The Papercut SMTP container publishes **8080** (web console) and **2525** (SMTP) on all host interfaces. Other published container ports (`-p` / `ports:`) should be opened in the firewall as needed.
+The PostgreSQL container publishes port **5432** on all host interfaces (`0.0.0.0:5432 -> 5432`). The Papercut SMTP container publishes **8080** (web console) and **2525** (SMTP) on all host interfaces. The Keycloak container publishes **8443** (HTTPS) on all host interfaces. Other published container ports (`-p` / `ports:`) should be opened in the firewall as needed.
 
 ## Service Management
 
